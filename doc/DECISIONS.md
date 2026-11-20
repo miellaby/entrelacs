@@ -1,34 +1,37 @@
 - Le projet « Entrelacs » structure, persiste et infère l'information avec des flèches.
-- Une Flèche est la représentation canonique dédupliquée d'une paire de flèches parents : tail et head
-- Un ensemble réentrant de flêches forme un Entrelacs d'un certain ordre
-- Eve est une flèche entièrement réentrante. C'est un entrelacs de premier ordre, le plus simple.
-- Un Atome est une binary string de taille quelconque.
-- Un atome est assimilé à un entrelacs,  il en est la représentation compacte.
-- Eve correspond à l'atome de taille nulle.
+- Une Flèche est la représentation canonique dédupliquée d'une paire de flèches parents : tail et head.
 - Pas de distinction entre une flèche et la représentation canonique d'une flèche.
-- Enraciner une flèche la rend "vraie dans l'absolu".
-- L'Arrow Space est un espace orthogonalement persistant de flèches.
-- L'Arrow Space sauvegarde chaque définition de flèche une seule fois, indexée par son contenu / sa définition.
-- les écritures sont segmentées en micro-transaction définies par `xl_open`/`xl_commit/close`.
-- mem0 est l'espace mémoire persistant de l'Arrow Space, c'est un banc-mémoire constitué de cellules.
+- Un ensemble réentrant de flêches forme un Entrelacs d'un certain ordre.
+- Eve est l'entrelacs de premier ordre. C'est une flèche réentrante: la queue de Eve est Eve. La tête de Eve est Eve.
+- Une flèche "enracinée" (rooted) est une flèche vraie hors de tout contexte.
+- Un atome est une binary string de taille quelconque. Il est assimilé à un entrelacs dont il est la représentation compacte.
+- Eve correspond à l'atome de la binary string de taille nulle.
+- L'Arrow Space (espace de flèches) est un espace orthogonalement persistant de flèches enracinées.
+- Toute définition de flèche admet exactement un représentant canonique dans l'espace : l'égalité se ramène à la comparaison de deux adresses.
+- mem0 est l'espace mémoire persistant de l'Arrow Space.
 - mem0 est journalisé ; Sur reprise, un journal incomplet est écarté et un journal complet est rejoué puis supprimé.
-- xl_commit/close() implément un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
-- Le GC de l'Arrow Space est lancé à la fin de la dernière micro-transaction en cours.
-- Le GC ne tourne pas pendant qu'une transaction est ouverte.
-- L'adressage de mem0 est borné aux nombres premiers jumeaux 2^23-157 et 2^23-159 (≈8M cellules) pour limiter le clustering en open addressing.
-- Une cellule fait 24 octets : 22 de données, un octet de type, un « pebble ».
+- mem0 est un banc-mémoire constitué de cellules. 
+- mem0 compte PRIM0 = 2^23-157 = 8 388 451 cellules.
+- Une cellule de mem0 fait 24 octets : 22 de données, un octet de type, un « pebble ».
+- Les flèches sont stockées en open adressing. L'adresse ouverte de la flèche est hash % PRIM0. Le sondage progresse par pas = hash % PRIM1. PRIM0 et PRIM1 sont deux premiers jumeaux (2^23-157 et 2^23-159) : Le pas de sondage premier avec la taille du banc, de sorte que la séquence de sondage le couvre intégralement sans cycle court en limitant le clustering.
+- Le sondage de l'open-adressing est quadratique (suite triangulaire) et borné par PROBE_LIMIT
+- Le champ « pebbles » jalonne dans les cellules le chemin jusqu'à chaque flèche depuis son adresse ouverte. Le sondage s'arrête à la première cellule non jalonnée.
+- mem, est un cache RAM direct-mapped (mem1) au-dessus de mem0, d'un million de slots, indexé par adresse modulo, étiqueté par page.
+- Les collisions de cache "mem" partent dans une réserve linéaire ; les cellules modifiées sont bufferisées jusqu'au commit, le cache n'est ni write-through ni lazy-write.
+- Un verrou flock protège le fichier de mem0 entre processus concurrents.
+- A la reprise du flock, si le fichier de persistance a été changé par un autre processus, le cache RAM est entièrement invalidé.
 - Une cellule flèche porte son hash, sa définition, un bit root, la direction entrante/sortante du premier enfant, le compte d'enfants et 2 compteurs de révision (cr/dr).
-- Les enfants d'une flèche sont chaînés en segments de 5 slots, avec direction entrante/sortante de chaque slot ; le sondage d'insertion est limité (PROBE_LIMIT).
-- Un verrou fichier flock protège la persistance entre processus concurrents.
-- À la reprise du flock, si le fichier de persistance a changé (mtime), le cache RAM est invalidé.
+- Les enfants d'une flèche sont chaînés en segments cellulaire de 5 slots, avec direction entrante/sortante de chaque slot.
+- Les accès à l'Arrow Space sont groupés dans des micro-transactions définies par `xl_open`/`xl_commit/close`.
 - Toute flèche est dédupliquée à l'assimilation et inscrite au journal des flèches lâches.
 - Une flèche lâche est une flèche qui n'est pas enracinée et dont aucun descendant n'est enraciné.
 - Une flèche lâche est supprimée par le Garbage Collector.
 - Une flèche non-lâche est connectée: elle est indexée chez ses parents et préservée du GC.
 - Une flèche connectée est redécouvrable en parcourant les définitions de flèche de proche en proche depuis les ancêtres (atomes) vers les descendants (flèches paires).
 - Désenraciner (unroot) une flèche sans descendants enracinés en fait une flèche lâche, désindexées de ses parents tail et head. Les ancètres de la flèche unrooted peuvent devenir lâches et sont désindexés eux-aussi.
-- Le stockage de l'atome dépend de sa taille: <11 octets = SMALL (une cellule), <100 octets TAG (cellules chaînées), >=100 octets BLOB (digest en cellules chaînées et body dans le FS hôte)
-- L'interface de l'Arrow Space masque l'implémentation des atomes (blob, tag ou small) selon la taille des données.
+- Le GC de l'Arrow Space tourne entre 2 micro-transactions, jamais pendant.
+- xl_commit/close() implémente un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
+- Le stockage de l'atome dépend de sa taille: <11 octets = SMALL (une cellule), <100 octets TAG (cellules chaînées), >=100 octets BLOB (digest en cellules chaînées et body dans le FS hôte) mais l'interface de l'Arrow Space masque l'implémentation.
 - La Machine exécute des programmes en forme normale A avec des continuations.
 - La machine est inspirée de la machine abstraite CaEK de Flanagan et al.
 - Les expressions non normalisées sont réécrites à la volée.
