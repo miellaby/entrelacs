@@ -152,14 +152,20 @@ char* serial_toURI(Address a, uint32_t* l) { // TODO: could be rewritten with ge
             return NULL;
         }
 
-        // concat identiers
-        sprintf(uri, "/%s+%s", tailUri, headUri); // TODO no printf
+        // concat identifiers, the '+' separator is omitted when the head URI
+        // starts with '/' (an atom URI can't contain '/')
+        if (*headUri == '/') {
+            sprintf(uri, "/%s%s", tailUri, headUri); // TODO no printf
+            if (l) *l = 1 + l1 + l2; // return length if asked
+        } else {
+            sprintf(uri, "/%s+%s", tailUri, headUri); // TODO no printf
+            if (l) *l = 2 + l1 + l2; // return length if asked
+        }
 
         // free both end identifiers
         free(tailUri);
         free(headUri);
 
-        if (l) *l = 2 + l1 + l2; // return length if asked
         return uri;
     }
     default:

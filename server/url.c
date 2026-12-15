@@ -143,10 +143,16 @@ static char* toURL(Arrow context, Arrow e, int depth, uint32_t *l) { // TODO: co
         char *headUrl = toURL(context, xs_getHead(e), depth - 1, &l2);
         char *url = malloc(2 + l1 + l2 + 1) ;
         assert(url);
-        sprintf(url, "/%s+%s", tailUrl, headUrl);
+        // the '+' separator is omitted when the head URL starts with '/'
+        if (*headUrl == '/') {
+            sprintf(url, "/%s%s", tailUrl, headUrl);
+            *l = 1 + l1 + l2;
+        } else {
+            sprintf(url, "/%s+%s", tailUrl, headUrl);
+            *l = 2 + l1 + l2;
+        }
         free(tailUrl);
         free(headUrl);
-        *l = 2 + l1 + l2;
         return url;
     } else {
         return xs_getURI(e, l);

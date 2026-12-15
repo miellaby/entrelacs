@@ -10,10 +10,15 @@
 - L'Arrow Space (espace de flèches) est un espace orthogonalement persistant de flèches enracinées.
 - Toute définition de flèche admet exactement un représentant canonique dans l'espace : l'égalité se ramène à la comparaison de deux adresses.
 - mem0 est l'espace mémoire persistant de l'Arrow Space.
-- Le hachage d'une flèche permet d'en définir une adresse par défaut dans mem0. Il dépend uniquement de la définition de la flèche.
-- Le hash d'une paire combine les hash de ses parents, le hash d'un petit atome replie ses données complétées par sa taille
+- Le hash une flèche permet d'en définir une adresse par défaut dans mem0 (hash % MEM0_SIZE). Il dépend de la définition de la flèche.
 - Le hash d'une flèche est mémoisé dans sa cellule.
-- La variable d'environnement ENTRELACS désigne le fichier ou répertoire de persistance de mem0.
+- Le hash d'une paire combine les hash de ses parents.  hash_pair = (rotl19(hTail) ^ rotr5(hHead)) + 1.
+- Le hash d'un petit atome replie ses données complétées par sa taille
+- Le hash d'un atome (TAG) ou de sa signature crypto si très long (BLOB) est un djb2 (amorce 5381, ×33)
+- Les hash de chaîne (tranches) et d'enfants dérivent du hash de la cellule, mod PRIM1, jamais nuls ; le pas de sondage non plus.
+- Le hash d'Eve est la constante 0x8421A593.
+- Le hash stocké dans la cellule est le hash 32 bits non réduit (modulo appliqué après) donc indépendant de la taille de mem0.
+- La variable d'environnement ENTRELACS désigne le chemin du fichier ou du répertoire de persistance de mem0.
 - mem0 est journalisé ; mem0_set() journalise le couple (adresse, cellule)
 - Un journal se termine par un terminateur doublement nul (adresse nulle + cellule nulle, deux fois).
 - Le fichier de persistance n'est écrit qu'au commit, en rejouant le journal validé.
@@ -78,6 +83,7 @@
 - xs_context_set déracine d'abord toute autre valeur du sous-contexte /$c+$key avant d'enraciner la nouvelle.
 - xs_context_get remonte la hiérarchie des contextes parents tant que la clé n'est pas trouvée.
 - les opérateurs et continuations C sont des hooks encapsulant un pointeur ; un état de machine qui en contient n'est pas persistable hors de la table systemFns.
+- Une continuation en attente doit être enracinée et adressée par `Address`, jamais par pointeur.
 - Un hook est une flèche enracinée /hookBadge+$pointeurC, avec destructeur optionnel appelé au reset du pool.
 - Les littéraux operator, closure et paddock sont auto-échappés et typés.
 - l'évaluation est segmentée en micro-transactions définies par `xl_open`/`xl_commit/close`.
@@ -86,15 +92,23 @@
 - Le GC ne tourne pas pendant qu'une transaction est ouverte.
 - Une flèche assimilée non enracinée vit exactement jusqu'au prochain commit.
 - Un serveur HTTP expose l'API d'Entrelacs.
-- Une URI de flèche donne une définition complète de la flèche.
-- Une URI de flèche paire s'écrit sous la forme `/tail+head`.
-- Une URI d'atome non-BLOB est sous la forme percent-encodée (URL-encoding). Les caractères alphanumériques et la whitelist _-,;~() passent en clair; le reste (y compris l'octet nul) devient %xx (hexadécimal minuscule).
-- Une URI d'atome BLOB est un `digest` au format "$H" + 48 caractères hexa (hash interne 32 bits concaténé avec l'empreinte SHA1)
-- Une URL de flèche définit la flèche jusqu'à une certaine profondeur.
-- Une URL de flèche n'est valide que dans une session client.
-- Une URL est lue dans le contexte /locked+$session : une référence courte $%06x ne se résout que si la paire correspondante y est enracinée (pas d'accès arbitraire à une adresse).
-- Plusieurs URL séparées par des espaces ou un « + » se replient en paires imbriquées.
-- Le séparateur « + » d'une paire est omis quand la tête commence par « / » ; l'URI d'Eve est la chaîne vide et un « + » isolé se parse en Eve.
+- Une flèche admet trois sérialisations texte : l'URI expansive, l'URI digest, et l'URL.
+- Une URI prend deux formes : expansive ou digest.
+- Une URI expansive est autosuffisante. Elle porte la définition récursive complète de la flèche : Les paires sont sérialisées en `/tail+head` récursif et les atomes sont percent-encodés (alphanumériques et whitelist en clair, le reste en %xx). Parser une URI expansive assimile la flèche définie (ou retrouve une flèche déjà assimilée).
+- L'URI d'Eve est la chaîne vide ; un « + » isolé se parse en Eve.
+- Le séparateur « + » d'une paire est omis quand la tête commence par « / » (un atome ne peut pas contenir « / ») : /a+/b+c s'écrit /a/b+c ; le parseur accepte les deux formes.
+- Chaque « / » ouvre une paire : /let//x/tailOf+y/suite/... se lit (let ((x (tailOf y)) ...)) — le « / » qui suit la queue sert de séparateur omis et ouvre la paire de binding.
+- Un « + » final sans suite vaut « +Eve » : /paddock//program+ se lit (paddock (program . Eve)), l'environnement vide d'une closure.
+- Isolée en fin de chaîne, une paire inachevée se replie sur sa queue : /x seul se lit x, donc /paddock//x isolé égale /paddock+x ; l'ouverture de paire n'a d'effet qu'avec une suite.
+- Plusieurs URI séparées par des espaces ou un « + » se replient en paires imbriquées.
+- Le digest est l'empreinte cryptographique d'une définition complète : SHA1 de l'URI pour une paire, des données pour un atome.
+- Le digest s'écrit « $H » + 48 caractères hexa (hash interne 32 bits concaténé à l'empreinte SHA1).
+- Le hash interne sert de clé de sondage mem0 ; le SHA1 lève ses collisions : probe_digest sonde par le hash puis compare le digest complet — l'identité repose sur le couple.
+- Le digest identifie une flèche sans la définir : il ne fait que retrouver une flèche déjà assimilée, jamais en créer une.
+- Une URI d'atome BLOB est obligatoirement en forme digest : le contenu est trop volumineux pour l'URI, il vit dans le FS hôte.
+- Une URL est une URI tronquée à une profondeur donnée : au-delà de la profondeur, la sous-flèche est temporairement enracinée dans le contexte /locked+$session et représentée par une référence courte $%06x (adresse en hexa).
+- Une référence courte ne se résout que si la paire correspondante est enracinée dans /locked+$session : pas d'accès arbitraire à une adresse. Une URL n'est donc valide que dans sa session client.
+- Un client de l'API gère une copie locale partielle de l'Arrow Space : les références courtes de ses URL y trouvent leur définition.
 - Chaque requête HTTP est traitée dans une micro-transaction dédiée.
 - Chaque requête renouvelle le TTL de session d'1h.
 - Le "house cleaning" lancé toutes les minutes désenracine les sessions expirées TTL.
@@ -102,12 +116,10 @@
 - Le corps d'un PUT HTTP est assimilé comme /Content-Typed/$mimeType+$body
 - Chaque requête est évaluée comme /$méthode+$entrée ; un /Content-Typed/$mime+$body en sortie sert son type MIME et son corps.
 - Le secret serveur (SHA1 de l'env ENTRELACS_SECRET) lie mudo/$secret à eval dans le contexte global : le méta-utilisateur peut sortir du contexte de session.
-- Les paramètres de requête iDepth/lDepth pilotent la réponse : iDepth=0 renvoie l'URI, sinon un atome est servi brut en octet-stream.
+- Les paramètres de requête iDepth/lDepth pilotent la réponse : lDepth fixe la profondeur de l'URL Content-Location ; iDepth fixe la profondeur du corps — 0 renvoie la référence courte, un atome non nul est servi brut en octet-stream, une paire en URL.
 - Une session est stockée comme flèche enracinée /${session}+/${agent}+${uuid}
 - Le commit de session vide le pool transitoire et renouvelle la flèche de session.
-- Sous la profondeur d'URL, un atome ou une paire est représenté au format de son URI
-- Au delà de la profondeur d'URL, la flèche est temporairement enracinée et représentée par une référence courte $%06x (adresse en hexa), valable dans la session client.
-- Un client de l'API gère une copie locale partielle de l'Arrow Space.
+- Le REPL ouvre une session « repl » et le commit de session clôt chaque commande.
 - NIL (0xFFFFFF) est une flèche indéfinie, distincte d'Eve (0).
 - Le hash d'Eve n'est pas zéro.
 - L'évaluation se déroule dans une session client ($s) et un contexte ($c).
@@ -121,6 +133,9 @@
 - Les flèches transitoires ne sont pas dédupliquées entre elles : 2 flèches identiques du pool coexistent tant qu'elles ne sont pas assimilées.
 - Le pool transitoire croît géométriquement sans GC et il est intégralement vidé par `xs_pool_reset()`.
 - Une `Address` mem0 survit au reset du pool transitoire mais pas les pointeurs.
+- Un pointeur `Arrow` est local à une phase d'exécution entre deux resets : il ne se stocke pas, ne se partage pas entre threads, ne traverse pas un commit ; seule une `Address` traverse.
+- On n'attend jamais (socket, sleep, cond_wait) en gardant une transaction ouverte : une transaction gelée gèle le commit de tous les threads.
+- Le pool transitoire n'est pas thread-safe (arrow_new ne prend aucun verrou) : défaut latent tant que le serveur appelle l'API xs_ depuis ses workers.
 - Certaines flèches au format pointeur sont hors du pool (Eve et l'atome de session) et survivent aux resets.
 - Le pool est une liste de chunks dont la taille double à chaque extension ; le reset libère tous les chunks sauf le premier.
 - xs_const/xs_constn empruntent la binary string (borrowed) : elle n'est pas libérée au reset du pool, contrairement à xs_atomn qui la copie.
@@ -137,3 +152,4 @@
 - `resolve` s'appuie sur `xs_context_get` pour lire les variables globales.
 - Une API de flèches anonymes existe mais est déconseillée.
 - `forget` notifie l'opérateur avec l'atome `*GC*` quand celui-ci est ramassé par le GC.
+- Le logging se configure par facility (general, mem0, mem, space, transient, machine, session, server) et par niveau (off, fatal, error, warn, info, trace, debug) via une chaîne passée à log_init.
