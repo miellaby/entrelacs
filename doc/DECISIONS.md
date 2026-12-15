@@ -1,37 +1,55 @@
 - Le projet « Entrelacs » structure, persiste et infère l'information avec des flèches.
 - Une Flèche est la représentation canonique dédupliquée d'une paire de flèches parents : tail et head.
-- Pas de distinction entre une flèche et la représentation canonique d'une flèche.
-- Un ensemble réentrant de flêches forme un Entrelacs d'un certain ordre.
+- Entrelacs applique le "réalisme mathématique": Pas de distinction entre une flèche et la représentation canonique d'une flèche.
+- Un ensemble réentrant de flèches forme un Entrelacs d'un certain ordre.
 - Eve est l'entrelacs de premier ordre. C'est une flèche réentrante: la queue de Eve est Eve. La tête de Eve est Eve.
 - Une flèche "enracinée" (rooted) est une flèche vraie hors de tout contexte.
 - Un atome est une binary string de taille quelconque. Il est assimilé à un entrelacs dont il est la représentation compacte.
+- La queue et la tête d'un atome sont l'atome lui-même.
 - Eve correspond à l'atome de la binary string de taille nulle.
 - L'Arrow Space (espace de flèches) est un espace orthogonalement persistant de flèches enracinées.
 - Toute définition de flèche admet exactement un représentant canonique dans l'espace : l'égalité se ramène à la comparaison de deux adresses.
 - mem0 est l'espace mémoire persistant de l'Arrow Space.
-- mem0 est journalisé ; Sur reprise, un journal incomplet est écarté et un journal complet est rejoué puis supprimé.
-- mem0 est un banc-mémoire constitué de cellules. 
+- Le hachage d'une flèche permet d'en définir une adresse par défaut dans mem0. Il dépend uniquement de la définition de la flèche.
+- Le hash d'une paire combine les hash de ses parents, le hash d'un petit atome replie ses données complétées par sa taille
+- Le hash d'une flèche est mémoisé dans sa cellule.
+- La variable d'environnement ENTRELACS désigne le fichier ou répertoire de persistance de mem0.
+- mem0 est journalisé ; mem0_set() journalise le couple (adresse, cellule)
+- Un journal se termine par un terminateur doublement nul (adresse nulle + cellule nulle, deux fois).
+- Le fichier de persistance n'est écrit qu'au commit, en rejouant le journal validé.
+- Sur reprise de crash, un journal incomplet est écarté et un journal complet est rejoué puis supprimé.
+- Le fichier de persistance est pré-alloué à sa taille maximale dès la première initialisation et sa taille est vérifiée au démarrage.
+- mem0 est un banc-mémoire constitué de cellules.
 - mem0 compte PRIM0 = 2^23-157 = 8 388 451 cellules.
 - Une cellule de mem0 fait 24 octets : 22 de données, un octet de type, un « pebble ».
 - Les flèches sont stockées en open adressing. L'adresse ouverte de la flèche est hash % PRIM0. Le sondage progresse par pas = hash % PRIM1. PRIM0 et PRIM1 sont deux premiers jumeaux (2^23-157 et 2^23-159) : Le pas de sondage premier avec la taille du banc, de sorte que la séquence de sondage le couvre intégralement sans cycle court en limitant le clustering.
 - Le sondage de l'open-adressing est quadratique (suite triangulaire) et borné par PROBE_LIMIT
 - Le champ « pebbles » jalonne dans les cellules le chemin jusqu'à chaque flèche depuis son adresse ouverte. Le sondage s'arrête à la première cellule non jalonnée.
-- mem, est un cache RAM direct-mapped (mem1) au-dessus de mem0, d'un million de slots, indexé par adresse modulo, étiqueté par page.
-- Les collisions de cache "mem" partent dans une réserve linéaire ; les cellules modifiées sont bufferisées jusqu'au commit, le cache n'est ni write-through ni lazy-write.
+- Les pebbles sont incrémentés à l'assimilation le long du chemin de sondage et décrémentés à l'oubli ; le sondage s'arrête sur un pebble nul.
+- Les tranches d'un TAG/BLOB sont chaînées par open addressing (hash de chaîne) avec compteurs de saut ; au-delà de MAX_JUMP, une cellule de réattachement est posée pour permettre la recherche linéaire de la suite de la chaîne saut par saut.
+- mem est un cache RAM direct-mapped (mem1) au-dessus de mem0, d'un million de slots, indexé par adresse modulo, étiqueté par page.
+- Les collisions de cache "mem" partent dans une réserve linéaire ; les cellules modifiées sont bufferisées jusqu'au commit, le cache n'est ni write-through ni lazy-write. mem_yield() déclenche un commit intermédiaire si la réserve est remplie au quart.
 - Un verrou flock protège le fichier de mem0 entre processus concurrents.
+- Le verrou fichier doit être relâché régulièrement pour donner la main à d'autres processus. mem_yield() déclenche un commit intermédiaire si le dernier commit date de plus d'une seconde afin de libèrer le verrou.
 - A la reprise du flock, si le fichier de persistance a été changé par un autre processus, le cache RAM est entièrement invalidé.
+- Les cellules modifiées sont consignées dans un log de changements (une adresse une fois), trié au commit.
 - Une cellule flèche porte son hash, sa définition, un bit root, la direction entrante/sortante du premier enfant, le compte d'enfants et 2 compteurs de révision (cr/dr).
-- Les enfants d'une flèche sont chaînés en segments cellulaire de 5 slots, avec direction entrante/sortante de chaque slot.
+- Les enfants d'une flèche sont chaînés en segments cellulaires de 5 slots, avec direction entrante/sortante de chaque slot.
+- child0 mémorise le dernier enfant connecté ; la liste d'enfants se termine par un slot terminateur (l'adresse du parent avec un drapeau dédié).
+- Une cellule CHILDREN entièrement vidée est recyclée en EMPTY mais son pebble est conservé.
 - Les accès à l'Arrow Space sont groupés dans des micro-transactions définies par `xl_open`/`xl_commit/close`.
 - Toute flèche est dédupliquée à l'assimilation et inscrite au journal des flèches lâches.
+- Les variantes « Maybe » de l'API xl_* testent l'existence sans créer : un échec retourne Eve.
 - Une flèche lâche est une flèche qui n'est pas enracinée et dont aucun descendant n'est enraciné.
 - Une flèche lâche est supprimée par le Garbage Collector.
 - Une flèche non-lâche est connectée: elle est indexée chez ses parents et préservée du GC.
 - Une flèche connectée est redécouvrable en parcourant les définitions de flèche de proche en proche depuis les ancêtres (atomes) vers les descendants (flèches paires).
-- Désenraciner (unroot) une flèche sans descendants enracinés en fait une flèche lâche, désindexées de ses parents tail et head. Les ancètres de la flèche unrooted peuvent devenir lâches et sont désindexés eux-aussi.
-- Le GC de l'Arrow Space tourne entre 2 micro-transactions, jamais pendant.
+- Désenraciner (unroot) une flèche sans descendants enracinés en fait une flèche lâche, désindexée de ses parents tail et head. Les ancêtres de la flèche unrooted peuvent devenir lâches et sont désindexés eux aussi.
+- Le GC de l'Arrow Space tourne entre 2 micro-transactions, jamais pendant. Il trie et déduplique le journal des flèches lâches puis les oublie ; l'oubli libère la cellule de définition, les tranches, et décrémente les pebbles le long du chemin.
 - xl_commit/close() implémente un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
 - Le stockage de l'atome dépend de sa taille: <11 octets = SMALL (une cellule), <100 octets TAG (cellules chaînées), >=100 octets BLOB (digest en cellules chaînées et body dans le FS hôte) mais l'interface de l'Arrow Space masque l'implémentation.
+- Un BLOB est représenté dans l'espace par la cellule de sa signature crypto ; ses données sont sauvées dans le FS hôte dès l'assimilation (pas au commit), dans un sous-répertoire nommé par les deux derniers caractères du digest.
+- Une flèche BLOB oubliée par le GC laisse pour l'instant son fichier de données dans le FS hôte (limitation connue).
 - La Machine exécute des programmes en forme normale A avec des continuations.
 - La machine est inspirée de la machine abstraite CaEK de Flanagan et al.
 - Les expressions non normalisées sont réécrites à la volée.
@@ -42,37 +60,60 @@
 - /escape+$a fige en littéral, /var+$a désigne une variable, /arrow+$t est un template à variables explicites.
 - @M est une pseudo-variable retournant l'état courant de la machine.
 - Une machine s'arrête sur un état terminal : programme trivial + continuation Eve, ou un « swear » (&!#).
+- La chaîne de continuations est plafonnée (500 états) : au-delà, l'évaluation s'arrête sur /&!#/too long continuation chain.
+- Un environnement cassé propage la flèche spéciale /&!#/broken environment et termine l'évaluation en erreur.
+- (load (s0 s1)) est réécrit (let ((Eve s0) s1)) : un let de Eve charge le lien clé→valeur dans l'environnement.
+- (s (, next)) est équivalent à (let (it s) next) : la virgule séquentialise en liant le résultat dans it.
+- xs_run exige un chemin de contexte commençant par Eve ; à défaut de chemin sauvegardé, xs_eval évalue dans [Eve, session].
+- À l'init, la Machine enracine les opérateurs système dans le contexte global et, seulement s'ils n'y sont pas déjà définis, les paddocks if, equal, get, set, unset, link, unlink.
+- branch se ramène à tailOf (condition non-Eve) ou headOf (condition Eve) : les continuations servent d'aiguillage.
+- enter entre dans un contexte ; exit en sort vers le méta-contexte si l'argument fournit le secret dont le SHA1 correspond à la valeur stockée pour la cible.
+- land mémorise le chemin de contexte courant dans une variable du contexte global.
+- Pendant un commit de machine, l'état /@M+$CM est provisoirement enraciné pour traverser le reset du pool.
 - Une macro (macro ...) produit un « paddock », une closure dont l'argument est échappé et dont le résultat est réévalué comme un programme.
-- Les mots-clés du langage sont mis en cache dans des globales et recréés après chaque commit (update_keywords).
-- L'évaluation d'un programme se fait dans une hiérarchie de contexte qui portent variables, liens et racines.
+- Une closure rlambda peut s'accéder elle-même via le mot-clé `it`.
+- Les mots-clés du langage sont mis en cache dans des variables globales et recréés après chaque commit (update_keywords).
+- L'évaluation d'un programme se fait dans une hiérarchie de contextes qui portent variables, liens et racines.
 - Une variable a une valeur unique par contexte alors qu'un lien peut avoir plusieurs cibles pour une même source (un "set").
+- xs_context_set déracine d'abord toute autre valeur du sous-contexte /$c+$key avant d'enraciner la nouvelle.
+- xs_context_get remonte la hiérarchie des contextes parents tant que la clé n'est pas trouvée.
 - les opérateurs et continuations C sont des hooks encapsulant un pointeur ; un état de machine qui en contient n'est pas persistable hors de la table systemFns.
+- Un hook est une flèche enracinée /hookBadge+$pointeurC, avec destructeur optionnel appelé au reset du pool.
 - Les littéraux operator, closure et paddock sont auto-échappés et typés.
-- l'évaluation est segmentée en micro-transaction définies par `xl_open`/`xl_commit/close`.
-- xl_commit/close() implément un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
+- l'évaluation est segmentée en micro-transactions définies par `xl_open`/`xl_commit/close`.
+- xl_commit/close() implémente un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
 - Le GC de l'Arrow Space est lancé à la fin de la dernière micro-transaction en cours.
 - Le GC ne tourne pas pendant qu'une transaction est ouverte.
 - Une flèche assimilée non enracinée vit exactement jusqu'au prochain commit.
 - Un serveur HTTP expose l'API d'Entrelacs.
 - Une URI de flèche donne une définition complète de la flèche.
 - Une URI de flèche paire s'écrit sous la forme `/tail+head`.
-- Une URI d'atome non-BLOB est sous la forme percent-encodé (URL-encoding). Les caractères alphanumériques et la whitelist _-,;~() passent en clair; le reste (y compris l'octet nul) devient %xx (hexadécimal minuscule).
+- Une URI d'atome non-BLOB est sous la forme percent-encodée (URL-encoding). Les caractères alphanumériques et la whitelist _-,;~() passent en clair; le reste (y compris l'octet nul) devient %xx (hexadécimal minuscule).
 - Une URI d'atome BLOB est un `digest` au format "$H" + 48 caractères hexa (hash interne 32 bits concaténé avec l'empreinte SHA1)
-- Une URL de flèche définie la flèche jusqu'à une certaine profondeur.
+- Une URL de flèche définit la flèche jusqu'à une certaine profondeur.
 - Une URL de flèche n'est valide que dans une session client.
+- Une URL est lue dans le contexte /locked+$session : une référence courte $%06x ne se résout que si la paire correspondante y est enracinée (pas d'accès arbitraire à une adresse).
+- Plusieurs URL séparées par des espaces ou un « + » se replient en paires imbriquées.
+- Le séparateur « + » d'une paire est omis quand la tête commence par « / » ; l'URI d'Eve est la chaîne vide et un « + » isolé se parse en Eve.
+- Chaque requête HTTP est traitée dans une micro-transaction dédiée.
+- Chaque requête renouvelle le TTL de session d'1h.
+- Le "house cleaning" lancé toutes les minutes désenracine les sessions expirées TTL.
+- Les méthodes HTTP GET/POST/PUT/DELETE sont liées à des paddocks. GET/POST : identité, PUT : set, DELETE : unset.
+- Le corps d'un PUT HTTP est assimilé comme /Content-Typed/$mimeType+$body
+- Chaque requête est évaluée comme /$méthode+$entrée ; un /Content-Typed/$mime+$body en sortie sert son type MIME et son corps.
+- Le secret serveur (SHA1 de l'env ENTRELACS_SECRET) lie mudo/$secret à eval dans le contexte global : le méta-utilisateur peut sortir du contexte de session.
+- Les paramètres de requête iDepth/lDepth pilotent la réponse : iDepth=0 renvoie l'URI, sinon un atome est servi brut en octet-stream.
 - Une session est stockée comme flèche enracinée /${session}+/${agent}+${uuid}
 - Le commit de session vide le pool transitoire et renouvelle la flèche de session.
-- Sous la profondeur d'URL, un atome ou une paire est représenté au format son URI 
-- Au delà de la profondeur d'URL, la flèche est temporairement enracinée et représentée par une référence courte $%06x (adresse en hexa),valable dans la session client.
+- Sous la profondeur d'URL, un atome ou une paire est représenté au format de son URI
+- Au delà de la profondeur d'URL, la flèche est temporairement enracinée et représentée par une référence courte $%06x (adresse en hexa), valable dans la session client.
 - Un client de l'API gère une copie locale partielle de l'Arrow Space.
 - NIL (0xFFFFFF) est une flèche indéfinie, distincte d'Eve (0).
 - Le hash d'Eve n'est pas zéro.
 - L'évaluation se déroule dans une session client ($s) et un contexte ($c).
 - `xl_yield` pour la concurrence coopérative doit préserver les flèches de la session même pendantes.
+- En attendant, `xl_yield` est provisoirement un no-op.
 - Le concept de connexions faibles (weak connections) a été supprimé pour simplifier le modèle.
-- Le hachage d'une flèche permet d'en définir une adresse par défaut dans l'espace mémoire persisté
-- Le hachage dépend uniquement de la définition de la flèche
-- Le verrou fichier doit être ouvert régulièrement pour laisser la main à d'autres processus.
 - 2 API C coexistent : `xl_` flèches accédées par adresses (flèches assimilées) et `xs_` par pointeurs C (flèches transitoires dans un pool).
 - Chaque appel xl_* est atomique (thread-safe par mutex).
 - Une flèche transitoire est une flèche de travail non persistante : une définition de flèche portée par un pointeur C dans un pool dédié, pas nécessairement projetée dans l'Arrow Space.
@@ -80,14 +121,18 @@
 - Les flèches transitoires ne sont pas dédupliquées entre elles : 2 flèches identiques du pool coexistent tant qu'elles ne sont pas assimilées.
 - Le pool transitoire croît géométriquement sans GC et il est intégralement vidé par `xs_pool_reset()`.
 - Une `Address` mem0 survit au reset du pool transitoire mais pas les pointeurs.
-- Certaines flèches aux format pointeurs sont hors du pool (Eve et l'atome de session) et survivent aux resets.
+- Certaines flèches au format pointeur sont hors du pool (Eve et l'atome de session) et survivent aux resets.
+- Le pool est une liste de chunks dont la taille double à chaque extension ; le reset libère tous les chunks sauf le premier.
+- xs_const/xs_constn empruntent la binary string (borrowed) : elle n'est pas libérée au reset du pool, contrairement à xs_atomn qui la copie.
+- Le hash d'une flèche transitoire est calculé paresseusement à la première demande.
+- xs_resolve s'appuie sur les variantes Maybe (aucune création) alors que xs_assimilate crée la définition manquante.
+- xs_equal compare les adresses dès que les deux flèches sont assimilées, sinon retombe sur une comparaison structurelle récursive.
+- Une flèche s'imprime en URI via l'extension printf « %O » (glibc uniquement).
 - La Machine enracine les variables dans un contexte par double enracinement : /$c+$a pour le parcours direct, et /C0/C1/../Cn+a pour remonter la/les hiérarchie(s).
 - Le contexte Eve est le contexte global mais il ne peut pas être listé (pas de connectivité pour Eve).
-- Le corps d'un PUT HTTP est assimilé comme /Content-Typed/$mimeType+$body
-- Les sessions client expirent (TTL) et sont désenracinées par le housecleaning.
 - Une application liée telle quelle a priorité sur l'évaluation de la closure correspondante.
-- Une closure rlambda peut s'accéder elle-même via le mot-clé `it`.
 - L'énumération des enfants est non bloquante via un opérateur dynamique `/let/enum/childReview+a`.
+- L'énumération détecte une modification concurrente du parent ou de la cellule parcourue et s'arrête proprement.
 - L'API hook utilise le flag root pour invalider un hook et empêcher les abus.
 - `resolve` s'appuie sur `xs_context_get` pour lire les variables globales.
 - Une API de flèches anonymes existe mais est déconseillée.
