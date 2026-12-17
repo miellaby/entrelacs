@@ -388,8 +388,9 @@ static void weaver_forgetLoose(Address a, Cell* cell) {
         CELL_WRITE(&sliceCell, next);
     }
 
-    // Free definition start cell
-    memset(cell, 0, sizeof(CellBody));
+    // Free definition start cell, but don't delete pebble!
+    memset(cell->full.data, 0, sizeof(cell->full.data));
+    cell->full.type = CELLTYPE_EMPTY;
     CELL_WRITE(cell, a);
 
     /* Now decremeting "pebble" counters in the probing path

@@ -41,7 +41,7 @@
 - Une cellule flèche porte son hash, sa définition, un bit root, la direction entrante/sortante du premier enfant, le compte d'enfants et 2 compteurs de révision (cr/dr).
 - Les enfants d'une flèche sont chaînés en segments cellulaires de 5 slots, avec direction entrante/sortante de chaque slot.
 - child0 mémorise le dernier enfant connecté ; la liste d'enfants se termine par un slot terminateur (l'adresse du parent avec un drapeau dédié).
-- Une cellule CHILDREN entièrement vidée est recyclée en EMPTY mais son pebble est conservé.
+- Une cellule libérée (définition oubliée par le GC, tranche, cellule CHILDREN vidée) est recyclée en EMPTY mais son pebble est conservé : les chemins de sondage des flèches survivantes doivent rester traversables, sans quoi l'égalité des flèches se romprait à la prochaine assimilation.
 - Les accès à l'Arrow Space sont groupés dans des micro-transactions définies par `xl_open`/`xl_commit/close`.
 - Toute flèche est dédupliquée à l'assimilation et inscrite au journal des flèches lâches.
 - Les variantes « Maybe » de l'API xl_* testent l'existence sans créer : un échec retourne Eve.
@@ -62,30 +62,36 @@
 - Seules les expressions triviales (variables, constantes, λ-termes) servent d'arguments d'application (A(CS) en forme normale A).
 - Un atome non lié est laissé tel quel : évaluer hello retourne hello
 - Une application sur une non-closure est laissée telle quelle.
-- /escape+$a fige en littéral, /var+$a désigne une variable, /arrow+$t est un template à variables explicites.
+- Les mots-clés préfixes : /escape+$a fige en littéral, /var+$a désigne une variable, /arrow+$t est un template à variables explicites, /lambda+$x fabrique une closure capturant l'environnement, /rlambda+$x une closure récursive, /macro+$x un « paddock » (closure avec argument échappé et résultat réévalué comme programme).
 - @M est une pseudo-variable retournant l'état courant de la machine.
 - Une machine s'arrête sur un état terminal : programme trivial + continuation Eve, ou un « swear » (&!#).
 - La chaîne de continuations est plafonnée (500 états) : au-delà, l'évaluation s'arrête sur /&!#/too long continuation chain.
 - Un environnement cassé propage la flèche spéciale /&!#/broken environment et termine l'évaluation en erreur.
 - (load (s0 s1)) est réécrit (let ((Eve s0) s1)) : un let de Eve charge le lien clé→valeur dans l'environnement.
+- (eval s) évalue s puis réévalue le résultat comme un programme : une continuation d'évaluation est empilée entre les deux.
 - (s (, next)) est équivalent à (let (it s) next) : la virgule séquentialise en liant le résultat dans it.
 - xs_run exige un chemin de contexte commençant par Eve ; à défaut de chemin sauvegardé, xs_eval évalue dans [Eve, session].
+- L'état de la machine est lui-même une flèche : transition() prend (C, M) et retourne la paire d'état /C+M, que xs_run déplie à chaque tour — c'est ce qui permet de l'enraciner temporairement (commit) ou de le stocker.
+- enter et exit changent le contexte C immédiatement, sans empiler de continuation : le changement de contexte est un effet sur l'état de la machine, pas un flot de contrôle — donc pas de sortie automatique ; sortir d'un contexte exige un exit muni de son secret, ce qui fait du contexte une frontière de sécurité.
+- Les opérateurs système sont déclarés avec la session comme contexte d'opérateur (xs_operator(hook, session)) : c'est ainsi que la machine retrouve sa session à travers un commit.
 - À l'init, la Machine enracine les opérateurs système dans le contexte global et, seulement s'ils n'y sont pas déjà définis, les paddocks if, equal, get, set, unset, link, unlink.
 - branch se ramène à tailOf (condition non-Eve) ou headOf (condition Eve) : les continuations servent d'aiguillage.
 - enter entre dans un contexte ; exit en sort vers le méta-contexte si l'argument fournit le secret dont le SHA1 correspond à la valeur stockée pour la cible.
 - land mémorise le chemin de contexte courant dans une variable du contexte global.
 - Pendant un commit de machine, l'état /@M+$CM est provisoirement enraciné pour traverser le reset du pool.
-- Une macro (macro ...) produit un « paddock », une closure dont l'argument est échappé et dont le résultat est réévalué comme un programme.
 - Une closure rlambda peut s'accéder elle-même via le mot-clé `it`.
+- La récursivité n'a pas de littéral dédié : /rlambda+$x se résout en une closure ordinaire marquée par un Eve sentinelle — (closure (Eve ((y ss) e))) — le flag est lu à l'application (queue == Eve), qui lie alors it à la closure elle-même ; le même flag est lisible sur un paddock, mais aucun mot-clé source ne le pose.
+- La récursion par valeur (rlambda) se distingue de la récursion par nom (une closure enracinée dans un contexte se rappelle via /var+nom, résolu à l'appel) et du combinateur de point fixe : la self-référence est une propriété de la flèche, qui survit à la copie, au commit et au changement de contexte.
 - Les mots-clés du langage sont mis en cache dans des variables globales et recréés après chaque commit (update_keywords).
 - L'évaluation d'un programme se fait dans une hiérarchie de contextes qui portent variables, liens et racines.
+- L'évaluation est virtualisée : root/get/set sont confinés à la hiérarchie de contextes, pas d'accès nu à l'espace.
 - Une variable a une valeur unique par contexte alors qu'un lien peut avoir plusieurs cibles pour une même source (un "set").
 - xs_context_set déracine d'abord toute autre valeur du sous-contexte /$c+$key avant d'enraciner la nouvelle.
 - xs_context_get remonte la hiérarchie des contextes parents tant que la clé n'est pas trouvée.
 - les opérateurs et continuations C sont des hooks encapsulant un pointeur ; un état de machine qui en contient n'est pas persistable hors de la table systemFns.
 - Une continuation en attente doit être enracinée et adressée par `Address`, jamais par pointeur.
 - Un hook est une flèche enracinée /hookBadge+$pointeurC, avec destructeur optionnel appelé au reset du pool.
-- Les littéraux operator, closure et paddock sont auto-échappés et typés.
+- Les littéraux operator, closure, paddock et &!# (swear) sont auto-échappés (sans /escape) : jamais évalués ni réécrits. Leur mot-clé sert d'étiquette de type sur laquelle la machine dispatche: appel de hook C pour operator, application de macro pour paddock, application de closure pour closure, arrêt en erreur pour &!#.
 - l'évaluation est segmentée en micro-transactions définies par `xl_open`/`xl_commit/close`.
 - xl_commit/close() implémente un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
 - Le GC de l'Arrow Space est lancé à la fin de la dernière micro-transaction en cours.
@@ -95,6 +101,7 @@
 - Une flèche admet trois sérialisations texte : l'URI expansive, l'URI digest, et l'URL.
 - Une URI prend deux formes : expansive ou digest.
 - Une URI expansive est autosuffisante. Elle porte la définition récursive complète de la flèche : Les paires sont sérialisées en `/tail+head` récursif et les atomes sont percent-encodés (alphanumériques et whitelist en clair, le reste en %xx). Parser une URI expansive assimile la flèche définie (ou retrouve une flèche déjà assimilée).
+- Le séparateur « + » date d'un choix radical : certains clients web refusent d'échapper « . » en %2E, le point a donc été abandonné pour le format de paire.
 - L'URI d'Eve est la chaîne vide ; un « + » isolé se parse en Eve.
 - Le séparateur « + » d'une paire est omis quand la tête commence par « / » (un atome ne peut pas contenir « / ») : /a+/b+c s'écrit /a/b+c ; le parseur accepte les deux formes.
 - Chaque « / » ouvre une paire : /let//x/tailOf+y/suite/... se lit (let ((x (tailOf y)) ...)) — le « / » qui suit la queue sert de séparateur omis et ouvre la paire de binding.
