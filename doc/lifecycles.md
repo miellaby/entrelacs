@@ -23,25 +23,25 @@ décrit les trois axes puis leurs points de croisement.
 ## Axe 1 — Le pool transitoire
 
 Un `Arrow` de l'API `xs_` **est un pointeur** dans un pool global de chunks
-(`machine/transient.c:58`, allocation par `arrow_new`, `transient.c:78`). Le
+(`machine/transient.c`, allocation par `arrow_new`, `transient.c`). Le
 pool croît géométriquement et n'est jamais libéré à la pièce.
 
-`xs_pool_reset()` (`transient.c:167`) le vide **entièrement** : il appelle les
+`xs_pool_reset()` (`transient.c`) le vide **entièrement** : il appelle les
 destructeurs de hooks et libère les buffers d'atomes non empruntés
-(`arrow_free`, `transient.c:154`), puis rend tous les chunks sauf le premier
-(`pool_reset`, `transient.c:112`). Après cet appel, **tout** pointeur `Arrow`
+(`arrow_free`, `transient.c`), puis rend tous les chunks sauf le premier
+(`pool_reset`, `transient.c`). Après cet appel, **tout** pointeur `Arrow`
 détenu par qui que ce soit est pendant.
 
 Qui appelle `xs_pool_reset()` :
 
-- `xs_session_commit()` (`machine/session.c:67`) ;
-- `xs_session_close()` (`machine/session.c:79`) ;
+- `xs_session_commit()` (`machine/session.c`) ;
+- `xs_session_close()` (`machine/session.c`) ;
 - donc l'opérateur `commit` **depuis l'intérieur de la machine**, via
-  `_machine_commit` (`machine/machine.c:68`) ;
-- la boucle du REPL entre deux commandes (`repl/repl.c:288`).
+  `_machine_commit` (`machine/machine.c`) ;
+- la boucle du REPL entre deux commandes (`repl/repl.c`).
 
 Survivent au reset, parce qu'ils sont hors du pool : `xs_eve()`
-(`transient.c:41-42`) et `xs_atom_session()` (`transient.c:583`), deux
+(`transient.c`) et `xs_atom_session()` (`transient.c`), deux
 `ArrowValue` statiques.
 
 ### Conséquences
@@ -50,12 +50,12 @@ Survivent au reset, parce qu'ils sont hors du pool : `xs_eve()`
    L'idiome est : assimiler, lire l'`Address` avec `xs_getId()`, puis
    réhydrater un pointeur avec `xs_arrow(id)` après le reset.
 2. **`machine.c` met en cache une vingtaine de flèches-mots-clés dans des
-   globales** (`machine.c:22-25`). Elles pointent dans le pool. Tout reset
-   impose donc un `update_keywords()` (`machine.c:28`) avant la moindre
+   globales** (`machine.c`). Elles pointent dans le pool. Tout reset
+   impose donc un `update_keywords()` (`machine.c`) avant la moindre
    comparaison — c'est ce que fait `_machine_commit`.
 3. **`arrow_new()` ne prend aucun verrou.** Le pool n'est pas thread-safe,
    alors que le serveur HTTP appelle l'API `xs_` depuis chaque worker
-   (`server/server.c:186-221` : `xs_url`, `xs_context_set`, `xs_atom`…). C'est
+   (`server/server.c` : `xs_url`, `xs_context_set`, `xs_atom`…). C'est
    un défaut latent aujourd'hui, et un bloqueur dur pour tout scheduler : un
    worker qui commite vide le pool sous les pieds de la machine.
 
@@ -65,10 +65,10 @@ Survivent au reset, parce qu'ils sont hors du pool : `xs_eve()`
 
 ## Axe 2 — La transaction
 
-`xl_open()` (`space/space.c:759`) incrémente `transactionCount` et ouvre la
-mémoire. `xl_close()` (`space.c:766`) et `xl_commit()` (`space.c:801`) sont un
+`xl_open()` (`space/space.c`) incrémente `transactionCount` et ouvre la
+mémoire. `xl_close()` (`space.c`) et `xl_commit()` (`space.c`) sont un
 **rendez-vous** : le thread quitte sa transaction puis attend
-(`WAIT_DORMANCY()`, `space.c:45`) que `transactionCount` retombe à zéro, donc
+(`WAIT_DORMANCY()`, `space.c`) que `transactionCount` retombe à zéro, donc
 que *tous* les autres threads soient sortis de la leur. Alors seulement il
 exécute `weaver_performGC()`, `mem_commit()`, et pour `xl_close()`
 `mem_close()`.
@@ -85,13 +85,13 @@ Trois conséquences, dans l'ordre d'importance :
    dans le processus.
 3. **`apiMutex` rend chaque appel `xl_*` atomique, pas les séquences.**
    Le verrou est pris et rendu par appel (`LOCK()`/`LOCK_OUT()`,
-   `space.c:29-34`). Deux threads s'entrelacent librement entre deux appels ;
+   `space.c`). Deux threads s'entrelacent librement entre deux appels ;
    un « lire puis écrire » n'est pas protégé.
 
 Il y a un quatrième niveau, inter-processus : `mem_open()` → `mem0_open()`
 prend un `flock(LOCK_EX)` **bloquant** sur le fichier de persistance
-(`mem/mem0.c:284`), et si le fichier a changé entre-temps, tout le cache RAM
-est invalidé (`mem/mem.c:157-164`). Fermer sa transaction laisse donc entrer
+(`mem/mem0.c`), et si le fichier a changé entre-temps, tout le cache RAM
+est invalidé (`mem/mem.c`). Fermer sa transaction laisse donc entrer
 un autre processus `entrelacs`, et la rouvrir peut coûter la totalité du cache.
 
 > **Règle.** La transaction est à la fois l'unité d'atomicité et la fenêtre de
@@ -100,16 +100,16 @@ un autre processus `entrelacs`, et la rouvrir peut coûter la totalité du cache
 
 ## Axe 3 — L'enracinement
 
-`xs_assimilate()` (`transient.c:455`) projette une flèche transiente dans
+`xs_assimilate()` (`transient.c`) projette une flèche transiente dans
 l'espace et lui donne une `Address`. Une flèche nouvellement créée est
 **immédiatement inscrite au journal des flèches lâches** (`weaver_addLoose`,
-appelé en `space/assimilate.c:133`, `:417`, `:560`).
+appelé en `space/assimilate.c`).
 
 Est *lâche* une flèche ni rootée ni référencée par un enfant
-(`cell_isLoose`, `space/cell.c:391`). `weaver_performGC()`
-(`space/weaver.c:418`) parcourt le journal et oublie définitivement tout ce
-qui est encore lâche au moment du passage. `xl_root()` (`space.c:667`) sort la
-flèche du journal ; `xl_unroot()` (`space.c:706`) l'y remet si elle n'a pas
+(`cell_isLoose`, `space/cell.c`). `weaver_performGC()`
+(`space/weaver.c`) parcourt le journal et oublie définitivement tout ce
+qui est encore lâche au moment du passage. `xl_root()` (`space.c`) sort la
+flèche du journal ; `xl_unroot()` (`space.c`) l'y remet si elle n'a pas
 d'enfant.
 
 D'où le point le plus contre-intuitif du système :
@@ -118,12 +118,12 @@ D'où le point le plus contre-intuitif du système :
 > commit — celui de n'importe quel thread.** Elle n'est protégée que parce que
 > votre transaction est ouverte (axe 2, point 1).
 
-`xs_root()` (`transient.c:541`) assimile puis roote : c'est le seul moyen de
+`xs_root()` (`transient.c`) assimile puis roote : c'est le seul moyen de
 faire traverser un commit à une flèche, directement ou par un ancêtre rooté.
 
 ## L'intersection : `_machine_commit`
 
-Les trois axes se croisent dans six lignes, `machine/machine.c:64-74`. C'est
+Les trois axes se croisent dans six lignes, `machine/machine.c`. C'est
 l'idiome de référence, à copier plutôt qu'à réinventer :
 
 ```c
@@ -144,7 +144,7 @@ sinon le `xs_pair(selfM, CM)` du dernier appel désigne une autre flèche.
 
 `PLANS.txt` annonce `xl_yield(state)` : « sync with all threads then GC, but in
 addition: preserve "state" arrow from GC », et « is used between each
-transition of the machine ». Le corps est désactivé (`space/space.c:835`) :
+transition of the machine ». Le corps est désactivé (`space/space.c`) :
 
 > `return; // FIXME je désactive yield tant que je n'ai pas trouvé une façon`
 > `correcte de préserver des flèches manipulées en dehors de xs_run()`
@@ -168,8 +168,8 @@ Deux formes de solution, à trancher avant de bâtir dessus :
 Les invariants qu'un ordonnanceur de continuations doit respecter, déduits des
 trois axes :
 
-1. **Un seul thread exécute la machine.** Les globales de `machine.c:22-25`,
-   `chainSize` (`machine.c:248`) et le pool transitoire sont partagés et non
+1. **Un seul thread exécute la machine.** Les globales de `machine.c`,
+   `chainSize` (`machine.c`) et le pool transitoire sont partagés et non
    protégés. Ce n'est pas Linux qui ordonnance, c'est une boucle coopérative.
 2. **Rendre le pool transitoire propre à un thread avant toute boucle
    unique** — sinon un worker qui commite vide le pool de la machine. Les
@@ -180,18 +180,18 @@ trois axes :
 4. **Aucun thread n'attend un résultat en gardant une transaction ouverte**
    (axe 2, point 2).
 5. **`chainSize` est une profondeur de pile de continuations**, incrémentée à
-   l'empilement (`machine.c:280`, `:319`, `:421`…) et décrémentée au
-   dépilement (`machine.c:483`, `:503`, `:506`). La limite de 500 protège
+   l'empilement (`machine.c`) et décrémentée au
+   dépilement (`machine.c`). La limite de 500 protège
    contre la récursion infinie. Un budget de pas par tour est un compteur
    *distinct*, à ajouter.
 6. **Un état contenant un hook n'est pas persistable.** `xs_operator` et
-   `xs_continuation` (`machine.c:58`, `:62`) encapsulent un pointeur C via
-   `xs_hook` (`transient.c:567`), et `e` comme `k` peuvent en contenir. Les
+   `xs_continuation` (`machine.c`) encapsulent un pointeur C via
+   `xs_hook` (`transient.c`), et `e` comme `k` peuvent en contenir. Les
    opérateurs système sont nommables par index dans la table `systemFns`
-   (`machine.c:921-943`) ; les hooks dynamiques, tel l'`XLEnum` de
-   `childrenEnumHook` (`machine.c:710-727`), ne le sont pas — un `pause` sur un
+   (`machine.c`) ; les hooks dynamiques, tel l'`XLEnum` de
+   `childrenEnumHook` (`machine.c`), ne le sont pas — un `pause` sur un
    tel état doit échouer explicitement.
 7. **La file d'attente est une vue sur le graphe** : les continuations prêtes
    sont les flèches rootées sous un tag. Le balayage existe déjà,
-   `_houseCleaning` (`server/server.c:311`) : enfants rootés d'un tag, champ
+   `_houseCleaning` (`server/server.c`) : enfants rootés d'un tag, champ
    `expire`, déracinement des expirés.

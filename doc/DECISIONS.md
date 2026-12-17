@@ -10,7 +10,7 @@
 - L'Arrow Space (espace de flèches) est un espace orthogonalement persistant de flèches enracinées.
 - Toute définition de flèche admet exactement un représentant canonique dans l'espace : l'égalité se ramène à la comparaison de deux adresses.
 - mem0 est l'espace mémoire persistant de l'Arrow Space.
-- Le hash une flèche permet d'en définir une adresse par défaut dans mem0 (hash % MEM0_SIZE). Il dépend de la définition de la flèche.
+- Le hash d'une flèche permet d'en définir une adresse par défaut dans mem0 (hash % MEM0_SIZE). Il dépend de la définition de la flèche.
 - Le hash d'une flèche est mémoisé dans sa cellule.
 - Le hash d'une paire combine les hash de ses parents.  hash_pair = (rotl19(hTail) ^ rotr5(hHead)) + 1.
 - Le hash d'un petit atome replie ses données complétées par sa taille
@@ -26,16 +26,18 @@
 - Le fichier de persistance est pré-alloué à sa taille maximale dès la première initialisation et sa taille est vérifiée au démarrage.
 - mem0 est un banc-mémoire constitué de cellules.
 - mem0 compte PRIM0 = 2^23-157 = 8 388 451 cellules.
-- Une cellule de mem0 fait 24 octets : 22 de données, un octet de type, un « pebble ».
-- Les flèches sont stockées en open adressing. L'adresse ouverte de la flèche est hash % PRIM0. Le sondage progresse par pas = hash % PRIM1. PRIM0 et PRIM1 sont deux premiers jumeaux (2^23-157 et 2^23-159) : Le pas de sondage premier avec la taille du banc, de sorte que la séquence de sondage le couvre intégralement sans cycle court en limitant le clustering.
-- Le sondage de l'open-adressing est quadratique (suite triangulaire) et borné par PROBE_LIMIT
+- Une cellule de mem0 fait 24 octets : 22 de données, un octet de « pebble », un octet de type.
+- Les flèches sont stockées en open addressing quadratique : l'adresse ouverte de la flèche est hash % PRIM0, le pas initial du sondage est hash % PRIM1 (nul interdit : garde 0→1), et le pas croît de 1 à chaque sondage (ADDRESS_SHIFT : adresse += offset++), soit un déplacement cumulé n·pas + n(n-1)/2 (suite triangulaire dont ADDRESS_JUMP est la forme fermée). Le module du pas diffère de celui de l'adresse — sinon pas initial == adresse, et toutes les flèches d'une même adresse ouverte sonderaient la même séquence (clustering secondaire). N'importe quel modulus assez grand et distinct de PRIM0 conviendrait : la primalité de PRIM1 n'a pas de fonction.
+- La couverture du sondage est gouvernée par la taille du banc seule : sur un banc premier, la séquence a une période m exacte et atteint exactement (m+1)/2 cellules distinctes, quel que soit le pas initial — pas de cycle court, mais pas de couverture intégrale (le sondage linéaire à pas fixe couvre tout ; le triangulaire sur banc premier n'atteint que la moitié ; sur banc impair composite, le nombre de cellules atteintes égale le nombre de carrés distincts modulo m, indépendant du pas initial).
+- Le sondage est borné par PROBE_LIMIT (40) : c'est cette limite qui gouverne l'échec d'insertion (can't find a free cell), pas la couverture théorique.
+- Variante d'origine envisagée : ADDRESS_SHIFT avec un pas replié (offset++) % PRIM1 — l'offset balaye alors toute la plage des pas possibles et la marche devient bi-niveau (suite triangulaire intra-période, dérive linéaire inter-périodes), à couverture totale du banc à terme au lieu de (m+1)/2 ; c'est le seul rôle réel qu'un second modulus peut jouer. Mais PROBE_LIMIT (40) rend les deux indiscernables : le repli ne s'active qu'après ~PRIM1 - pas_initial pas. La version implémentée (pas libre, quadratique pur) lui est préférée pour sa simplicité ; adressage et sondage partagent le même banc (mod SPACE_SIZE), sans couture.
 - Le champ « pebbles » jalonne dans les cellules le chemin jusqu'à chaque flèche depuis son adresse ouverte. Le sondage s'arrête à la première cellule non jalonnée.
 - Les pebbles sont incrémentés à l'assimilation le long du chemin de sondage et décrémentés à l'oubli ; le sondage s'arrête sur un pebble nul.
 - Les tranches d'un TAG/BLOB sont chaînées par open addressing (hash de chaîne) avec compteurs de saut ; au-delà de MAX_JUMP, une cellule de réattachement est posée pour permettre la recherche linéaire de la suite de la chaîne saut par saut.
 - mem est un cache RAM direct-mapped (mem1) au-dessus de mem0, d'un million de slots, indexé par adresse modulo, étiqueté par page.
 - Les collisions de cache "mem" partent dans une réserve linéaire ; les cellules modifiées sont bufferisées jusqu'au commit, le cache n'est ni write-through ni lazy-write. mem_yield() déclenche un commit intermédiaire si la réserve est remplie au quart.
 - Un verrou flock protège le fichier de mem0 entre processus concurrents.
-- Le verrou fichier doit être relâché régulièrement pour donner la main à d'autres processus. mem_yield() déclenche un commit intermédiaire si le dernier commit date de plus d'une seconde afin de libèrer le verrou.
+- Le verrou fichier doit être relâché régulièrement pour donner la main à d'autres processus. mem_yield() déclenche un commit intermédiaire si le dernier commit date de plus d'une seconde afin de libérer le verrou.
 - A la reprise du flock, si le fichier de persistance a été changé par un autre processus, le cache RAM est entièrement invalidé.
 - Les cellules modifiées sont consignées dans un log de changements (une adresse une fois), trié au commit.
 - Une cellule flèche porte son hash, sa définition, un bit root, la direction entrante/sortante du premier enfant, le compte d'enfants et 2 compteurs de révision (cr/dr).
@@ -52,7 +54,7 @@
 - Désenraciner (unroot) une flèche sans descendants enracinés en fait une flèche lâche, désindexée de ses parents tail et head. Les ancêtres de la flèche unrooted peuvent devenir lâches et sont désindexés eux aussi.
 - Le GC de l'Arrow Space tourne entre 2 micro-transactions, jamais pendant. Il trie et déduplique le journal des flèches lâches puis les oublie ; l'oubli libère la cellule de définition, les tranches, et décrémente les pebbles le long du chemin.
 - xl_commit/close() implémente un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
-- Le stockage de l'atome dépend de sa taille: <11 octets = SMALL (une cellule), <100 octets TAG (cellules chaînées), >=100 octets BLOB (digest en cellules chaînées et body dans le FS hôte) mais l'interface de l'Arrow Space masque l'implémentation.
+- Le stockage de l'atome dépend de sa taille: <12 octets = SMALL (une cellule), <100 octets TAG (cellules chaînées), >=100 octets BLOB (digest en cellules chaînées et body dans le FS hôte) mais l'interface de l'Arrow Space masque l'implémentation.
 - Un BLOB est représenté dans l'espace par la cellule de sa signature crypto ; ses données sont sauvées dans le FS hôte dès l'assimilation (pas au commit), dans un sous-répertoire nommé par les deux derniers caractères du digest.
 - Une flèche BLOB oubliée par le GC laisse pour l'instant son fichier de données dans le FS hôte (limitation connue).
 - La Machine exécute des programmes en forme normale A avec des continuations.
@@ -92,8 +94,6 @@
 - Une continuation en attente doit être enracinée et adressée par `Address`, jamais par pointeur.
 - Un hook est une flèche enracinée /hookBadge+$pointeurC, avec destructeur optionnel appelé au reset du pool.
 - Les littéraux operator, closure, paddock et &!# (swear) sont auto-échappés (sans /escape) : jamais évalués ni réécrits. Leur mot-clé sert d'étiquette de type sur laquelle la machine dispatche: appel de hook C pour operator, application de macro pour paddock, application de closure pour closure, arrêt en erreur pour &!#.
-- l'évaluation est segmentée en micro-transactions définies par `xl_open`/`xl_commit/close`.
-- xl_commit/close() implémente un rendez-vous : le thread attend que toutes les transactions soient closes avant GC, mem_commit(), et éventuellement mem_close().
 - Le GC de l'Arrow Space est lancé à la fin de la dernière micro-transaction en cours.
 - Le GC ne tourne pas pendant qu'une transaction est ouverte.
 - Une flèche assimilée non enracinée vit exactement jusqu'au prochain commit.
@@ -127,7 +127,7 @@
 - Une session est stockée comme flèche enracinée /${session}+/${agent}+${uuid}
 - Le commit de session vide le pool transitoire et renouvelle la flèche de session.
 - Le REPL ouvre une session « repl » et le commit de session clôt chaque commande.
-- NIL (0xFFFFFF) est une flèche indéfinie, distincte d'Eve (0).
+- NIL (0xFFFFFFFF) est une flèche indéfinie, distincte d'Eve (0).
 - Le hash d'Eve n'est pas zéro.
 - L'évaluation se déroule dans une session client ($s) et un contexte ($c).
 - `xl_yield` pour la concurrence coopérative doit préserver les flèches de la session même pendantes.

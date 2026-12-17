@@ -164,14 +164,22 @@ static void arrow_free(Arrow a) {
     }
 }
 
+/* Free in reverse allocation order: last chunk first, indices descending.
+ * A hook destructor reads the hooked pointer from its head atom, which is
+ * allocated before the hook pair itself (xs_hook arguments are evaluated
+ * before xs_pair is called). Freeing forward would read a freed atom. */
+static void arrows_free_reverse(chunk_t *chunk) {
+    if (chunk->next != NULL) {
+        arrows_free_reverse(chunk->next);
+    }
+    for (size_t i = chunk->count; i > 0; i--) {
+        arrow_free(&chunk->arrows[i - 1]);
+    }
+}
+
 void xs_pool_reset() {
     //DEBUGPRINTF("pool reset");
-    for (chunk_t *chunk = g_pool.first_chunk; chunk != NULL; chunk = chunk->next) {
-        for (size_t i = 0; i < chunk->count; i++) {
-            Arrow a = &chunk->arrows[i];
-            arrow_free(a);
-        }
-    }
+    arrows_free_reverse(g_pool.first_chunk);
     pool_reset();
 }
 
